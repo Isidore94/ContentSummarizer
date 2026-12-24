@@ -994,6 +994,72 @@ def _summarize_openai(transcript, api_key, detail, custom_prompt="", channel=Non
     return (response.choices[0].message.content or "").strip()
 
 
+def _summarize_local(transcript, api_key, detail, custom_prompt="", channel=None):
+    """Try the local models on the MainPC (Glimmer first, then Basalt).
+
+    The local servers only listen on loopback inside WSL, so a small
+    forwarder on the MainPC exposes them on the LAN at ports 18081 and
+    18082. A short timeout means a busy or sleeping model falls through
+    quickly to the next one. If both fail, fall back to the OpenAI API.
+    """
+    import urllib.request
+
+    base = os.environ.get(
+        "LOCAL_MODEL_BASE_URL", "http://192.168.0.227"
+    ).rstrip("/")
+    timeout = float(os.environ.get("LOCAL_MODEL_TIMEOUT", "5"))
+
+    def _probe(port):
+        try:
+            req = urllib.request.Request(
+                f"{base}:{port}/v1/models", method="GET"
+            )
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.status == 200
+        except Exception:
+            return False
+
+    def _try(port, model):
+        if not _probe(port):
+            return None
+        try:
+            client = OpenAI(
+                api_key="local",
+                base_url=f"{base}:{port}/v1",
+                timeout=timeout,
+            )
+            response = client.chat.completions.create(
+                model=model,
+                max_completion_tokens=SUMMARY_DETAILS[detail]["max_tokens"],
+                messages=[
+                    {"role": "system", "content": _SUMMARY_SYSTEM},
+                    {
+                        "role": "user",
+                        "content": _summary_prompt(
+                            transcript, detail, custom_prompt, channel
+                        ),
+                    },
+                ],
+            )
+        except Exception:
+            return None
+        text = (response.choices[0].message.content or "").strip()
+        return text or None
+
+    glimmer_port = int(os.environ.get("LOCAL_GLIMMER_PORT", "18081"))
+    basalt_port = int(os.environ.get("LOCAL_BASALT_PORT", "18082"))
+    glimmer_model = os.environ.get("LOCAL_GLIMMER_MODEL", "glimmer-1.5")
+    basalt_model = os.environ.get("LOCAL_BASALT_MODEL", "hermes-35b")
+
+    text = _try(glimmer_port, glimmer_model)
+    if text:
+        return text
+    text = _try(basalt_port, basalt_model)
+    if text:
+        return text
+    return _summarize_openai(transcript, api_key, detail, custom_prompt, channel)
+
+
 def summarize(transcript, api_key=None, detail=None, custom_prompt=None,
               channel=None):
     """Summarize a transcript; return the markdown body.
@@ -1002,8 +1068,10 @@ def summarize(transcript, api_key=None, detail=None, custom_prompt=None,
     that steers the output on top of the chosen detail level. ``channel`` is the
     video's channel name, passed to the model so it can attribute claims.
 
-    Provider is picked by the SUMMARY_PROVIDER env var ("openai" or
-    "anthropic"), read lazily so it honors .env values loaded after import.
+    Provider is picked by the SUMMARY_PROVIDER env var ("openai",
+    "anthropic", or "local"), read lazily so it honors .env values loaded
+    after import. "local" tries Glimmer first, then Basalt, then falls
+    back to the OpenAI API.
     """
     if len(transcript) > MAX_TRANSCRIPT_CHARS:
         log.warning(
@@ -1024,8 +1092,13 @@ def summarize(transcript, api_key=None, detail=None, custom_prompt=None,
         return _summarize_anthropic(
             transcript, api_key, detail, custom_prompt, channel
         )
+    if provider == "local":
+        return _summarize_local(
+            transcript, api_key, detail, custom_prompt, channel
+        )
     raise PipelineError(
-        f"Unknown SUMMARY_PROVIDER {provider!r}; expected 'openai' or 'anthropic'"
+        f"Unknown SUMMARY_PROVIDER {provider!r}; "
+        "expected 'openai', 'anthropic', or 'local'"
     )
 
 

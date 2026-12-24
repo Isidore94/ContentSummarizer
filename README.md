@@ -117,6 +117,8 @@ summaries/transcripts/  # raw pre-summary text, local only (gitignored)
 | `OPENAI_API_KEY`    | usually  | Required when `SUMMARY_PROVIDER=openai` (the default).             |
 | `OPENAI_BASE_URL`   | no       | Point the `openai` provider at any OpenAI-compatible server (e.g. Ollama on the GPU box through an ssh tunnel); set `OPENAI_SUMMARY_MODEL` to its model name and any non-empty `OPENAI_API_KEY`. |
 | `ANTHROPIC_API_KEY` | alternate| Required only when `SUMMARY_PROVIDER=anthropic`.                   |
+| `SUMMARY_PROVIDER`  | no       | `openai` (default), `anthropic`, or `local`. `local` tries Glimmer first, then Basalt, then falls back to OpenAI. |
+| `LOCAL_*`           | no       | Only used when `SUMMARY_PROVIDER=local`: MainPC address and model ports. See `.env.example`. |
 | `FORCE_WHISPER`     | no       | Set to `1` to always transcribe with Whisper and skip captions.   |
 | `SUMMARY_DETAIL`    | no       | `simple`, `detailed` (default), or `complex` (GUI choice overrides this). |
 | `SUMMARY_FOLDER`    | no       | Output folder for CLI/server runs; the GUI has a folder picker.   |
