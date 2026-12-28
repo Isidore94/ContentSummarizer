@@ -82,9 +82,13 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.titles("art"), ["Art of bread"])  # not "restarted"
         self.assertEqual(self.titles("restart"), ["Art of bread"])
         self.assertEqual(self.titles("breads"), ["Art of bread"])
+        self.add("ddddddddddd", "a company in new york", title="Best car and GPU")
+        for query in ("cars", "GPUs", "companies"):
+            self.assertEqual(self.titles(query), ["Best car and GPU"])
+        self.assertEqual(self.titles("news"), [])
         self.assertEqual(self.titles("what's that video about elephants"), [])
         self.assertEqual(self.titles("(["), self.titles(""))
-        self.assertEqual(len(self.titles("")), 3)
+        self.assertEqual(len(self.titles("")), 4)
 
     def test_the_list_is_bounded(self):
         for number in range(12):

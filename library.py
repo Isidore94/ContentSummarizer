@@ -92,7 +92,11 @@ def _search_words(query: str) -> list[str]:
         if word in _FILLER or (len(word) == 1 and word.isascii() and word.isalpha()):
             continue  # the "s" of "what's" would match everything
         # Matched as the start of a word, so "rate" finds "rates" too.
-        words.append(word[:-1] if len(word) > 4 and re.search("[^s]s$", word) else word)
+        if len(word) > 6 and word.endswith("ies"):
+            word = word[:-3]
+        elif len(word) > 3 and re.search("[^s]s$", word) and word != "news":
+            word = word[:-1]
+        words.append(word)
     return list(dict.fromkeys(words))
 
 
