@@ -14,6 +14,7 @@ from __future__ import annotations
 import glob
 import html
 import io
+import json
 import logging
 import os
 import re
@@ -82,6 +83,7 @@ MAX_CUSTOM_PROMPT_CHARS = 2_000
 # bounds keep the always-on worker recoverable without being too aggressive for
 # long videos or slower mini PCs.
 YT_DLP_METADATA_TIMEOUT = 180
+YT_DLP_SEARCH_TIMEOUT = 50  # the callers of the search tool wait 60 s
 YT_DLP_SUBTITLE_TIMEOUT = 300
 YT_DLP_AUDIO_TIMEOUT = 3600
 FFMPEG_TIMEOUT = 1800
@@ -361,6 +363,21 @@ def get_metadata(url):
         "duration": _parse_duration(duration),
         "upload_date": _parse_upload_date(upload_date),
     }
+
+
+def search_videos(query, count):
+    """YouTube's own search, best match first; views and duration can be None."""
+    proc = _run_yt_dlp(
+        ["--flat-playlist", "--no-warnings", "--dump-json",
+         f"ytsearch{count}:{' '.join(query.split())}"],  # never an option: it starts with "ytsearch"
+        timeout=YT_DLP_SEARCH_TIMEOUT,
+    )
+    rows = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+    return [
+        {"id": row["id"], "title": row.get("title") or row["id"], "channel": row.get("channel"),
+         "duration": row.get("duration"), "views": row.get("view_count")}
+        for row in rows if re.fullmatch(r"[A-Za-z0-9_-]{11}", str(row.get("id")))
+    ]
 
 
 def is_rate_limit(exc):

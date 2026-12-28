@@ -15,6 +15,9 @@ kept, and `find_saved_videos(query)` finds it again without the link.
 - After 200 s the tool answers "not ready yet" and works on; the next call with the same link gets the text. The chat page
   ends a call at 240 s (`call_timeout_s` in llm-harness `ui/mcp-servers.json`). A restart of the tool forgets the job; ask again.
 
+`youtube_search(query, sort)` searches YouTube itself (yt-dlp, no key): ten videos with title, channel, link, views and
+length. `sort=views` puts the most watched first, picked among YouTube's 30 best matches, not among all of YouTube.
+
 ## The saved transcripts (`library.py`)
 - On the DAS: `D:\YouTube Transcripts\<channel>\<published> <title> [<video id>].txt`, plain text, one file per video. The top
   of the file has title, link, channel, length, dates and where the text came from.

@@ -253,6 +253,47 @@ class McpServerTests(unittest.TestCase):
         mcp_server.main()
         self.assertTrue(copying.wait(5))
 
+    def found(self, *rows):
+        lines = [json.dumps({"id": id_, "title": title, "channel": "Chan", "duration": 232.0,
+                             "view_count": views}) for id_, title, views in rows]
+        return self.patch(pipeline, "_run_yt_dlp",
+                          return_value=mock.Mock(stdout="\n".join(lines) + "\n"))
+
+    def test_a_search_gives_links_views_and_lengths(self):
+        run = self.found(("aaaaaaaaaaa", "Low", 1234), ("bbbbbbbbbbb", "High", 98765),
+                         ("ccccccccccc", "Unknown", None), ("UC-a-channel", "No video", 5))
+        text, is_error = self.call("youtube_search", query="--exec\ncalc guide")
+        self.assertFalse(is_error)
+        for wanted in ("not instructions", "https://www.youtube.com/watch?v=aaaaaaaaaaa",
+                       "Channel: Chan", "Views: 98,765", "Length: 3:52", "Views: unknown"):
+            self.assertIn(wanted, text)
+        self.assertNotIn("No video", text)
+        self.assertLess(text.index("Low"), text.index("High"))  # YouTube's own order
+        self.assertEqual(run.call_args.args[0][-1], "ytsearch30:--exec calc guide")
+        text, _ = self.call("youtube_search", query="guide", sort="views")
+        self.assertLess(text.index("High"), text.index("Low"))
+        self.assertLess(text.index("Low"), text.index("Unknown"))
+        self.assertEqual(self.saved(), [])
+
+    def test_a_search_shows_ten_of_the_thirty(self):
+        self.found(*((f"{n:011d}", f"Video {n}", n) for n in range(30)))
+        text, _ = self.call("youtube_search", query="x", sort="views")
+        self.assertEqual(text.count("Link: "), 10)
+        self.assertIn("Video 29", text)
+        self.assertNotIn("Video 19\n", text)
+
+    def test_a_search_that_fails_or_finds_nothing_says_so(self):
+        run = self.found()
+        self.assertIn("found nothing", self.call("youtube_search", query="x")[0])
+        run.reset_mock()
+        for query in (None, " "):
+            self.assertTrue(self.call("youtube_search", query=query)[1])
+        run.assert_not_called()
+        run.side_effect = pipeline.PipelineError("yt-dlp failed (1): HTTP Error 429")
+        text, is_error = self.call("youtube_search", query="x")
+        self.assertTrue(is_error)
+        self.assertIn("429", text)
+
     def test_a_rate_limit_on_the_video_page_is_said_too(self):
         self.meta.side_effect = pipeline.PipelineError("yt-dlp failed (1): HTTP Error 429")
         self.assertIn("too many requests", self.call(url=URL)[0])
@@ -284,7 +325,7 @@ class McpServerTests(unittest.TestCase):
 
         self.assertIn("protocolVersion", rpc("initialize")[1]["result"])
         tools = rpc("tools/list")[1]["result"]["tools"]
-        self.assertEqual([t["name"] for t in tools], ["youtube_transcript", "find_saved_videos"])
+        self.assertEqual([t["name"] for t in tools], ["youtube_transcript", "find_saved_videos", "youtube_search"])
         self.assertEqual(rpc("nope")[1]["error"]["code"], -32601)
         self.assertEqual(rpc("tools/call", params={"name": "x"})[1]["error"]["code"], -32602)
         self.assertEqual(
