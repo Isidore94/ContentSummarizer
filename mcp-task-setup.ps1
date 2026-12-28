@@ -20,4 +20,9 @@ $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (Ne
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask $taskName -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
 Start-ScheduledTask $taskName
+for ($i = 0; $i -lt 20; $i++) {
+  Start-Sleep -Seconds 1
+  if (Select-String -Quiet -Path "$dir\mcp-server.log" -Pattern 'listening on port' -ErrorAction SilentlyContinue) { break }
+}
+if ($i -eq 20) { throw "The server did not start, see $dir\mcp-server.log (is another copy using the port?)" }
 "Task '$taskName' is set up. Log: $dir\mcp-server.log. Token file (do not print it): $dir\mcp-token"

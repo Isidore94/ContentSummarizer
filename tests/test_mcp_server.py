@@ -98,6 +98,7 @@ class McpServerTests(unittest.TestCase):
     def test_a_rate_limit_is_said_and_not_remembered(self):
         self.captions.side_effect = pipeline.RateLimitedError("HTTP Error 429")
         text, is_error = self.call(url=URL)
+        self.captions.assert_called_once_with(URL, raise_rate_limit=True)
         self.assertTrue(is_error)
         self.assertIn("too many requests", text)
         self.assertNotIn("no English subtitles", text)

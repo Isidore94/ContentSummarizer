@@ -13,6 +13,9 @@ model calls `youtube_transcript(url, part)` and writes the summary itself. No pa
 - The mini PC, port 8797, started by the task "ContentSummarizer MCP" (`mcp-task-setup.ps1`, once, no admin). Aaron must
   be signed in, as for the other services. Log: `%LOCALAPPDATA%\ContentSummarizer\mcp-server.log`.
 - It answers only this PC and the MainPC (`ALLOWED` in the code), and only with the token.
+- No firewall rule of its own: the MainPC gets in through Windows' "python.exe" rule for the Python 3.12.13 that the venv
+  uses. If the tool disappears from the chat page while the board says it is up, that Python has moved: allow TCP 8797
+  from 192.168.0.227 (Private) in an admin PowerShell.
 - Token: `%LOCALAPPDATA%\ContentSummarizer\mcp-token`, made at the first start. Copy it, without printing it, to
   `%LOCALAPPDATA%\strata-harness\content-summarizer-token` on the MainPC. The entry that uses it is `content-summarizer`
   in llm-harness `ui/mcp-servers.json`.

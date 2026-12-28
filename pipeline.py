@@ -342,7 +342,9 @@ def get_metadata(url):
         timeout=YT_DLP_METADATA_TIMEOUT,
     )
     # Don't .strip() the whole output: trailing empty tab fields are meaningful.
-    first_line = next(ln for ln in proc.stdout.splitlines() if ln.strip())
+    first_line = next((ln for ln in proc.stdout.splitlines() if ln.strip()), None)
+    if first_line is None:
+        raise PipelineError("yt-dlp returned no information about this video")
     parts = first_line.rstrip("\r").split("\t")
     vid = parts[0].strip()
     if len(parts) >= 5:
