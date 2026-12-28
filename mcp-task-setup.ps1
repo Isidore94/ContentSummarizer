@@ -19,6 +19,7 @@ $action = New-ScheduledTaskAction -Execute 'wscript.exe' -Argument "//B //Nologo
 $trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew -StartWhenAvailable -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask $taskName -Action $action -Trigger $trigger -Settings $settings -Force | Out-Null
+Remove-Item "$dir\mcp-server.log" -ErrorAction SilentlyContinue  # stays while a running server holds it
 Start-ScheduledTask $taskName
 for ($i = 0; $i -lt 20; $i++) {
   Start-Sleep -Seconds 1
