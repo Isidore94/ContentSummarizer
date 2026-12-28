@@ -1,0 +1,159 @@
+from __future__ import annotations
+
+import http.client
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+import mcp_server
+import pipeline
+
+URL = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
+META = {"id": "dQw4w9WgXcQ", "title": "A title – ünï", "channel": "Chan",
+        "duration": 3725, "upload_date": "20260102"}
+
+
+class McpServerTests(unittest.TestCase):
+    def setUp(self):
+        mcp_server.fetch_video.cache_clear()
+        self.addCleanup(mcp_server.fetch_video.cache_clear)
+        self.meta = self.patch(pipeline, "get_metadata", return_value=META)
+        self.captions = self.patch(
+            pipeline, "fetch_captions_with_source",
+            return_value=("[0:01] hello world", "manual captions"))
+        self.transcribe = self.patch(pipeline, "transcribe")
+        self.server = mcp_server.Server(("127.0.0.1", 0), "s3cret")
+        thread = threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True)
+        thread.start()
+        self.addCleanup(thread.join)
+        self.addCleanup(self.server.server_close)
+        self.addCleanup(self.server.shutdown)
+
+    def patch(self, *args, **kwargs):
+        patcher = mock.patch.object(*args, **kwargs)
+        self.addCleanup(patcher.stop)
+        return patcher.start()
+
+    def post(self, body, token="s3cret", path="/mcp"):
+        conn = http.client.HTTPConnection(*self.server.server_address, timeout=10)
+        self.addCleanup(conn.close)
+        raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+        conn.request("POST", path, raw, {"Authorization": f"Bearer {token}"})
+        resp = conn.getresponse()
+        data = resp.read()
+        return resp.status, json.loads(data) if data else None
+
+    def call(self, **arguments):
+        status, reply = self.post({
+            "jsonrpc": "2.0", "id": 7, "method": "tools/call",
+            "params": {"name": "youtube_transcript", "arguments": arguments}})
+        self.assertEqual((status, reply["id"]), (200, 7))
+        result = reply["result"]
+        return result["content"][0]["text"], result.get("isError", False)
+
+    def test_the_answer_carries_title_link_source_and_text(self):
+        text, is_error = self.call(url="https://youtu.be/dQw4w9WgXcQ?si=x")
+        self.assertFalse(is_error)
+        for wanted in (META["title"], URL, "Chan", "1:02:05", "manual captions",
+                       "[0:01] hello world"):
+            self.assertIn(wanted, text)
+        self.assertNotIn("part 1 of", text.lower())
+
+    def test_a_long_transcript_comes_in_parts_that_lose_nothing(self):
+        words = [f"word{i}" for i in range(12_000)]
+        self.captions.return_value = (" ".join(words), "auto-generated captions")
+        first, _ = self.call(url=URL)
+        self.assertIn("Part 1 of 5", first)
+        self.assertIn("part=2", first)
+        parts = [self.call(url=URL, part=n)[0] for n in range(1, 6)]
+        self.assertTrue(all(len(p) < 30_000 for p in parts))  # the chat page cuts there
+        self.assertEqual(
+            [w for p in parts for w in p.split("\n\n", 1)[1].split()], words)
+        self.captions.assert_called_once()  # later parts never ask YouTube again
+
+    def test_text_without_spaces_is_still_split(self):
+        self.assertEqual("".join(mcp_server.split_parts("x" * 60_000)), "x" * 60_000)
+
+    def test_a_part_that_does_not_exist_is_refused(self):
+        for part in (0, 2, "two"):
+            text, is_error = self.call(url=URL, part=part)
+            self.assertTrue(is_error, part)
+            self.assertIn("part", text)
+
+    def test_a_part_sent_as_text_works(self):
+        self.assertFalse(self.call(url=URL, part="1")[1])
+        self.assertFalse(self.call(url=URL, part=None)[1])
+
+    def test_no_subtitles_is_said_and_nothing_is_transcribed(self):
+        self.captions.return_value = (None, "")
+        text, is_error = self.call(url=URL)
+        self.assertTrue(is_error)
+        self.assertIn("no English subtitles", text)
+        self.assertIn(META["title"], text)
+        self.transcribe.assert_not_called()
+
+    def test_a_rate_limit_is_said_and_not_remembered(self):
+        self.captions.side_effect = pipeline.RateLimitedError("HTTP Error 429")
+        text, is_error = self.call(url=URL)
+        self.assertTrue(is_error)
+        self.assertIn("too many requests", text)
+        self.assertNotIn("no English subtitles", text)
+        self.captions.side_effect = None
+        self.assertFalse(self.call(url=URL)[1])
+
+    def test_a_rate_limit_on_the_video_page_is_said_too(self):
+        self.meta.side_effect = pipeline.PipelineError("yt-dlp failed (1): HTTP Error 429")
+        self.assertIn("too many requests", self.call(url=URL)[0])
+
+    def test_other_failures_are_passed_on(self):
+        self.meta.side_effect = pipeline.PipelineError("yt-dlp failed (1): Private video")
+        text, is_error = self.call(url=URL)
+        self.assertTrue(is_error)
+        self.assertIn("Private video", text)
+        self.meta.side_effect = pipeline.PipelineError("[youtube] abc429defgh: Video unavailable")
+        self.assertNotIn("too many requests", self.call(url=URL)[0])
+        self.meta.side_effect = RuntimeError("odd")
+        self.assertIn("odd", self.call(url=URL)[0])
+        self.assertTrue(self.call(url="https://example.com/x")[1])
+        self.assertTrue(self.call()[1])
+
+    def test_a_wrong_or_missing_token_is_refused(self):
+        for token in ("", "wrong", "é"):
+            self.assertEqual(self.post({"id": 1, "method": "ping"}, token)[0], 401)
+        self.meta.assert_not_called()
+
+    def test_another_address_is_refused(self):
+        with mock.patch.object(mcp_server, "ALLOWED", {"192.0.2.1"}):
+            self.assertEqual(self.post({"id": 1, "method": "ping"})[0], 403)
+
+    def test_the_protocol_basics(self):
+        def rpc(method, **more):
+            return self.post({"jsonrpc": "2.0", "id": 1, "method": method, **more})
+
+        self.assertIn("protocolVersion", rpc("initialize")[1]["result"])
+        tools = rpc("tools/list")[1]["result"]["tools"]
+        self.assertEqual([t["name"] for t in tools], ["youtube_transcript"])
+        self.assertEqual(rpc("nope")[1]["error"]["code"], -32601)
+        self.assertEqual(rpc("tools/call", params={"name": "x"})[1]["error"]["code"], -32602)
+        self.assertEqual(
+            self.post({"jsonrpc": "2.0", "method": "notifications/initialized"}), (202, None))
+        for bad in (b"{", b"[1]", b"\xff"):
+            self.assertEqual(self.post(bad)[1]["error"]["code"], -32700)
+        self.assertEqual(self.post({}, path="/other")[0], 404)
+
+    def test_the_token_file_is_made_once_and_an_empty_one_is_refused(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "mcp-token"
+            token = mcp_server.load_token(path)
+            self.assertGreaterEqual(len(token), 32)
+            self.assertEqual(mcp_server.load_token(path), token)
+            path.write_text("\n", encoding="utf-8")
+            with self.assertRaises(SystemExit):
+                mcp_server.load_token(path)
+
+
+if __name__ == "__main__":
+    unittest.main()
