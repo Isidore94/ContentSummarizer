@@ -14,6 +14,7 @@ import json
 import logging
 import secrets
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -26,7 +27,7 @@ ALLOWED = {"127.0.0.1", "192.168.0.227"}
 MAX_BODY_BYTES = 64 * 1024
 # The chat page cuts a tool result at 30,000 characters.
 PART_CHARS = 24_000
-# The chat page ends a call after 240 s; the rest is for asking YouTube first.
+# From the start of the call; the chat page ends a call after 240 s.
 AUDIO_WAIT_S = 200
 
 log = logging.getLogger("mcp_server")
@@ -86,13 +87,15 @@ _audio_jobs: dict[str, tuple[dict, concurrent.futures.Future]] = {}
 _audio_lock = threading.Lock()
 
 
-def audio_text(url: str, meta: dict) -> str:
+def audio_text(url: str, meta: dict, started: float) -> str:
     """The transcript made from the audio; joins the job already at work on it."""
     with _audio_lock:
-        if url not in _audio_jobs:
-            _audio_jobs[url] = meta, _transcriber.submit(pipeline.transcribe_parakeet, url)
-        job = _audio_jobs[url]
-    if not concurrent.futures.wait([job[1]], timeout=AUDIO_WAIT_S).done:
+        job = _audio_jobs.get(url)
+        if not job or (job[1].done() and job[1].exception()):  # an old failure: try again
+            job = meta, _transcriber.submit(pipeline.transcribe_parakeet, url)
+            _audio_jobs[url] = job
+    left = max(0, AUDIO_WAIT_S - (time.monotonic() - started))
+    if not concurrent.futures.wait([job[1]], timeout=left).done:
         raise StillTranscribing(
             f"Not ready yet: YouTube refused the subtitles of \"{meta['title']}\" ({url}), "
             "so its audio is being transcribed. That takes some minutes. Call this tool "
@@ -112,6 +115,7 @@ def audio_text(url: str, meta: dict) -> str:
 @functools.lru_cache(maxsize=20)  # so the later parts do not ask YouTube again
 def fetch_video(url: str) -> tuple[str, list[str]]:
     """(header, transcript parts) of a canonical YouTube URL."""
+    started = time.monotonic()
     refused = _audio_jobs.get(url)  # already at work on the audio
     meta = refused[0] if refused else pipeline.get_metadata(url)
     if not refused:
@@ -121,7 +125,7 @@ def fetch_video(url: str) -> tuple[str, list[str]]:
         except pipeline.RateLimitedError:
             refused = True
     if refused:
-        text = audio_text(url, meta)
+        text = audio_text(url, meta, started)
         source = ("the audio, by a speech model that knows English only, because YouTube "
                   "refused the subtitles (names may be misspelled; no times)")
     if not (text or "").strip():

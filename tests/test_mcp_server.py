@@ -146,6 +146,35 @@ class McpServerTests(unittest.TestCase):
         self.audio.side_effect = None
         self.assertIn("spoken words", self.call(url=URL)[0])
 
+    def test_a_failure_nobody_heard_of_is_tried_again(self):
+        self.refuse_captions()
+        go, failed = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def fail(_url):
+            go.wait(10)
+            failed.set()
+            raise pipeline.PipelineError("no route")
+
+        self.audio.side_effect = fail
+        with mock.patch.object(mcp_server, "AUDIO_WAIT_S", 0.05):
+            self.assertIn("same url again", self.call(url=URL)[0])
+        go.set()
+        self.assertTrue(failed.wait(10))
+        mcp_server._transcriber.submit(int).result(10)  # the one worker is past it
+        self.audio.side_effect = None
+        self.assertIn("spoken words", self.call(url=URL)[0])
+
+    def test_the_time_youtube_took_counts_for_the_wait(self):
+        self.refuse_captions()
+        waits = []
+        real = mcp_server.concurrent.futures.wait
+        self.patch(mcp_server.concurrent.futures, "wait", side_effect=lambda jobs, timeout: (
+            waits.append(timeout), real(jobs, timeout=5))[1])
+        self.patch(mcp_server.time, "monotonic", side_effect=[1000, 1050])
+        self.assertFalse(self.call(url=URL)[1])
+        self.assertEqual(waits, [mcp_server.AUDIO_WAIT_S - 50])
+
     def test_a_rate_limit_on_the_video_page_is_said_too(self):
         self.meta.side_effect = pipeline.PipelineError("yt-dlp failed (1): HTTP Error 429")
         self.assertIn("too many requests", self.call(url=URL)[0])
