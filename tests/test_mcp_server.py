@@ -162,8 +162,10 @@ class McpServerTests(unittest.TestCase):
         go.set()
         self.assertTrue(failed.wait(10))
         mcp_server._transcriber.submit(int).result(10)  # the one worker is past it
-        self.audio.side_effect = None
-        self.assertIn("spoken words", self.call(url=URL)[0])
+        self.captions.side_effect = None  # YouTube gives them again
+        with self.assertLogs(mcp_server.log, "WARNING") as logged:
+            self.assertIn("hello world", self.call(url=URL)[0])
+        self.assertIn("no route", logged.output[0])
 
     def test_the_time_youtube_took_counts_for_the_wait(self):
         self.refuse_captions()

@@ -90,10 +90,9 @@ _audio_lock = threading.Lock()
 def audio_text(url: str, meta: dict, started: float) -> str:
     """The transcript made from the audio; joins the job already at work on it."""
     with _audio_lock:
-        job = _audio_jobs.get(url)
-        if not job or (job[1].done() and job[1].exception()):  # an old failure: try again
-            job = meta, _transcriber.submit(pipeline.transcribe_parakeet, url)
-            _audio_jobs[url] = job
+        if url not in _audio_jobs:
+            _audio_jobs[url] = meta, _transcriber.submit(pipeline.transcribe_parakeet, url)
+        job = _audio_jobs[url]
     left = max(0, AUDIO_WAIT_S - (time.monotonic() - started))
     if not concurrent.futures.wait([job[1]], timeout=left).done:
         raise StillTranscribing(
@@ -116,7 +115,12 @@ def audio_text(url: str, meta: dict, started: float) -> str:
 def fetch_video(url: str) -> tuple[str, list[str]]:
     """(header, transcript parts) of a canonical YouTube URL."""
     started = time.monotonic()
-    refused = _audio_jobs.get(url)  # already at work on the audio
+    with _audio_lock:
+        refused = _audio_jobs.get(url)  # already at work on the audio
+        if refused and refused[1].done() and refused[1].exception():
+            log.warning("%s: failed while nobody waited: %s", url, refused[1].exception())
+            del _audio_jobs[url]  # start over, captions first
+            refused = None
     meta = refused[0] if refused else pipeline.get_metadata(url)
     if not refused:
         try:
