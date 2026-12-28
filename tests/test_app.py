@@ -597,6 +597,16 @@ class ParakeetFallbackTests(unittest.TestCase):
         with mock.patch("pipeline._run_yt_dlp", side_effect=self.RATE_LIMITED):
             self.assertIsNone(pipeline.fetch_captions(self.URL))
 
+    def test_subtitle_429_can_be_told_apart_from_no_captions(self):
+        with mock.patch("pipeline._run_yt_dlp", side_effect=self.RATE_LIMITED):
+            with self.assertRaises(pipeline.RateLimitedError):
+                pipeline.fetch_captions_with_source(self.URL, raise_rate_limit=True)
+
+    def test_no_metadata_output_has_a_reason(self):
+        with mock.patch("pipeline._run_yt_dlp", return_value=self._proc()):
+            with self.assertRaisesRegex(pipeline.PipelineError, "no information"):
+                pipeline.get_metadata(self.URL)
+
     def test_other_subtitle_errors_still_raise(self):
         error = pipeline.PipelineError("yt-dlp failed (1): ERROR: Video unavailable")
         with mock.patch("pipeline._run_yt_dlp", side_effect=error):

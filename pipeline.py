@@ -96,6 +96,10 @@ class PipelineError(Exception):
     """Raised when a video cannot be turned into a summary."""
 
 
+class RateLimitedError(PipelineError):
+    """YouTube answered 429: the video may well have captions, just not now."""
+
+
 _YOUTUBE_HOSTS = frozenset(
     {
         "youtube.com",
@@ -338,7 +342,9 @@ def get_metadata(url):
         timeout=YT_DLP_METADATA_TIMEOUT,
     )
     # Don't .strip() the whole output: trailing empty tab fields are meaningful.
-    first_line = next(ln for ln in proc.stdout.splitlines() if ln.strip())
+    first_line = next((ln for ln in proc.stdout.splitlines() if ln.strip()), None)
+    if first_line is None:
+        raise PipelineError("yt-dlp returned no information about this video")
     parts = first_line.rstrip("\r").split("\t")
     vid = parts[0].strip()
     if len(parts) >= 5:
@@ -357,8 +363,14 @@ def get_metadata(url):
     }
 
 
-def _download_subs(url, workdir, auto):
+def is_rate_limit(exc):
+    """True for YouTube's 429 (never for a video id that contains "429")."""
+    return "HTTP Error 429" in str(exc) or "Too Many Requests" in str(exc)
+
+
+def _download_subs(url, workdir, auto, raise_rate_limit=False):
     """Download subtitles into ``workdir``; return the .vtt path or None."""
+    rate_limited = None
     flag = "--write-auto-sub" if auto else "--write-subs"
     try:
         _run_yt_dlp(
@@ -379,26 +391,32 @@ def _download_subs(url, workdir, auto):
     except PipelineError as exc:
         # A rate-limited subtitle endpoint shouldn't block the transcription
         # fallback, which may fetch from another host.
-        if "429" not in str(exc) and "Too Many Requests" not in str(exc):
+        if not is_rate_limit(exc):
             raise
         log.warning("subtitles rate-limited (429); treating as no captions")
+        rate_limited = exc
     vtts = sorted(glob.glob(os.path.join(workdir, "*.vtt")))
+    if rate_limited and raise_rate_limit and not vtts:
+        raise RateLimitedError(str(rate_limited)) from rate_limited
     return vtts[0] if vtts else None
 
 
-def fetch_captions_with_source(url):
+def fetch_captions_with_source(url, raise_rate_limit=False):
     """Fetch captions, preferring manual subs over auto-generated ones.
 
     Returns (text, source) where source is "manual captions" or
     "auto-generated captions", or (None, "") when the video has neither. The
     source travels with the text because the saved transcript should say where
     its words came from — auto captions mishear names, manual ones rarely do.
+
+    A 429 counts as no captions, so callers can transcribe instead; one that
+    cannot passes ``raise_rate_limit`` and gets a RateLimitedError.
     """
     with tempfile.TemporaryDirectory() as workdir:
-        path = _download_subs(url, workdir, auto=False)
+        path = _download_subs(url, workdir, False, raise_rate_limit)
         source = "manual"
         if not path:
-            path = _download_subs(url, workdir, auto=True)
+            path = _download_subs(url, workdir, True, raise_rate_limit)
             source = "auto"
         if not path:
             return None, ""
