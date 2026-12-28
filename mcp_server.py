@@ -2,16 +2,19 @@
 
 One tool, ``youtube_transcript(url, part)``: the model that calls it reads the
 text and writes the summary itself, so nothing here calls a paid API. Captions
-only: a video without them is reported, never transcribed, because that takes
-minutes and a GPU. Setup and limits: MCP.md.
+first; when YouTube refuses them (429) the MainPC transcribes the audio. A video
+that has none is reported, not transcribed. Setup and limits: MCP.md.
 """
 from __future__ import annotations
 
+import concurrent.futures
 import functools
 import hmac
 import json
 import logging
 import secrets
+import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -24,6 +27,8 @@ ALLOWED = {"127.0.0.1", "192.168.0.227"}
 MAX_BODY_BYTES = 64 * 1024
 # The chat page cuts a tool result at 30,000 characters.
 PART_CHARS = 24_000
+# From the start of the call; the chat page ends a call after 240 s.
+AUDIO_WAIT_S = 200
 
 log = logging.getLogger("mcp_server")
 
@@ -33,7 +38,8 @@ TOOL = {
         "Get the transcript of a YouTube video, with its title, channel and link. "
         "Use it whenever the user posts a YouTube link, or asks what a video says. "
         "A long transcript comes in numbered parts: get every part before you "
-        "summarize the whole video. Write the summary yourself, only from this text, "
+        "summarize the whole video. If it answers that it is still transcribing, call it "
+        "again with the same url. Write the summary yourself, only from this text, "
         "and show the video's title and link with it. If the tool reports an error, "
         "tell the user that error; never guess what the video says."
     ),
@@ -71,11 +77,61 @@ def split_parts(text: str) -> list[str]:
     return [*parts, text]
 
 
+class StillTranscribing(Exception):
+    """The audio is being transcribed; the same call gets the text later."""
+
+
+# One at a time, in the background: a caller that gives up does not end it.
+_transcriber = concurrent.futures.ThreadPoolExecutor(max_workers=1)
+_audio_jobs: dict[str, tuple[dict, concurrent.futures.Future]] = {}
+_audio_lock = threading.Lock()
+
+
+def audio_text(url: str, meta: dict, started: float) -> str:
+    """The transcript made from the audio; joins the job already at work on it."""
+    with _audio_lock:
+        if url not in _audio_jobs:
+            _audio_jobs[url] = meta, _transcriber.submit(pipeline.transcribe_parakeet, url)
+        job = _audio_jobs[url]
+    left = max(0, AUDIO_WAIT_S - (time.monotonic() - started))
+    if not concurrent.futures.wait([job[1]], timeout=left).done:
+        raise StillTranscribing(
+            f"Not ready yet: YouTube refused the subtitles of \"{meta['title']}\" ({url}), "
+            "so its audio is being transcribed. That takes some minutes. Call this tool "
+            "with the same url again to get the transcript. Nothing is known yet about "
+            "what the video says.")
+    with _audio_lock:
+        if _audio_jobs.get(url) is job:
+            del _audio_jobs[url]
+    try:
+        return job[1].result()
+    except pipeline.PipelineError as exc:
+        raise pipeline.PipelineError(
+            f"YouTube refused the subtitles of {url} (too many requests), and "
+            f"transcribing the audio failed: {exc}") from exc
+
+
 @functools.lru_cache(maxsize=20)  # so the later parts do not ask YouTube again
 def fetch_video(url: str) -> tuple[str, list[str]]:
     """(header, transcript parts) of a canonical YouTube URL."""
-    meta = pipeline.get_metadata(url)
-    text, source = pipeline.fetch_captions_with_source(url, raise_rate_limit=True)
+    started = time.monotonic()
+    with _audio_lock:
+        refused = _audio_jobs.get(url)  # already at work on the audio
+        if refused and refused[1].done() and refused[1].exception():
+            log.warning("%s: failed while nobody waited: %s", url, refused[1].exception())
+            del _audio_jobs[url]  # start over, captions first
+            refused = None
+    meta = refused[0] if refused else pipeline.get_metadata(url)
+    if not refused:
+        try:
+            text, source = pipeline.fetch_captions_with_source(url, raise_rate_limit=True)
+            source += " ([m:ss] = time in the video)"
+        except pipeline.RateLimitedError:
+            refused = True
+    if refused:
+        text = audio_text(url, meta, started)
+        source = ("the audio, by a speech model that knows English only, because YouTube "
+                  "refused the subtitles (names may be misspelled; no times)")
     if not (text or "").strip():
         raise pipeline.PipelineError(
             f"\"{meta['title']}\" ({url}) has no English subtitles, so there is no "
@@ -86,7 +142,7 @@ def fetch_video(url: str) -> tuple[str, list[str]]:
         header.append(f"Channel: {meta['channel']}")
     if meta["duration"]:
         header.append(f"Length: {pipeline.format_duration(meta['duration'])}")
-    header.append(f"Transcript from: {source} ([m:ss] = time in the video)")
+    header.append(f"Transcript from: {source}")
     return "\n".join(header), split_parts(text.strip())
 
 
@@ -122,6 +178,9 @@ def call_tool(arguments: dict) -> dict:
             arguments.get("url"), arguments.get("part")), False
     except pipeline.PipelineError as exc:
         text, is_error = f"No transcript: {exc}", True
+    except StillTranscribing as exc:
+        text, is_error = str(exc), False
+        log.info("%s: still transcribing", arguments.get("url"))
     except Exception as exc:  # noqa: BLE001 - the model must hear of any failure
         log.exception("transcript failed")
         text, is_error = f"No transcript: {exc}", True

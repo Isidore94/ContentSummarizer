@@ -6,8 +6,13 @@ model calls `youtube_transcript(url, part)` and writes the summary itself. No pa
 - The answer starts with title, link, channel, length and where the text comes from. `[m:ss]` marks are times in the video.
 - A long transcript comes in parts of 24,000 characters ("Part 1 of 4"), because the chat page cuts a tool answer at
   30,000. The last 20 videos stay in memory, so later parts and follow-up questions do not ask YouTube again.
-- Captions only, English (yours or YouTube's own). No subtitles, or "too many requests" from YouTube: the tool says so.
-  It does not transcribe audio; queue the video in ContentSummarizer for that.
+- Captions first, English (yours or YouTube's own). A video without them: the tool says so. It does not transcribe that;
+  queue the video in ContentSummarizer.
+- YouTube refuses the captions ("too many requests"): the MainPC transcribes the audio (`bin/pete-transcribe` over ssh, as
+  the queue does; English speech only, no times) and the answer says so. It runs on the processor, so the models on the
+  cards stay loaded: 31 minutes of video took 2.5 minutes (2026-12-28). One video at a time.
+- After 200 s the tool answers "not ready yet" and works on; the next call with the same link gets the text. The chat page
+  ends a call at 240 s (`call_timeout_s` in llm-harness `ui/mcp-servers.json`). A restart of the tool forgets the job; ask again.
 
 ## Where it runs
 - The mini PC, port 8797, started by the task "ContentSummarizer MCP" (`mcp-task-setup.ps1`, once, no admin). Aaron must

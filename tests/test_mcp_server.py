@@ -25,6 +25,8 @@ class McpServerTests(unittest.TestCase):
             pipeline, "fetch_captions_with_source",
             return_value=("[0:01] hello world", "manual captions"))
         self.transcribe = self.patch(pipeline, "transcribe")
+        self.audio = self.patch(  # no test may reach the real ssh host
+            pipeline, "transcribe_parakeet", return_value="spoken words")
         self.server = mcp_server.Server(("127.0.0.1", 0), "s3cret")
         thread = threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True)
         thread.start()
@@ -61,6 +63,7 @@ class McpServerTests(unittest.TestCase):
                        "[0:01] hello world"):
             self.assertIn(wanted, text)
         self.assertNotIn("part 1 of", text.lower())
+        self.audio.assert_not_called()
 
     def test_a_long_transcript_comes_in_parts_that_lose_nothing(self):
         words = [f"word{i}" for i in range(12_000)]
@@ -94,16 +97,85 @@ class McpServerTests(unittest.TestCase):
         self.assertIn("no English subtitles", text)
         self.assertIn(META["title"], text)
         self.transcribe.assert_not_called()
+        self.audio.assert_not_called()
 
-    def test_a_rate_limit_is_said_and_not_remembered(self):
+    def refuse_captions(self):
         self.captions.side_effect = pipeline.RateLimitedError("HTTP Error 429")
-        text, is_error = self.call(url=URL)
+
+    def test_refused_captions_are_replaced_by_the_audio(self):
+        self.refuse_captions()
+        text, is_error = self.call(url="https://youtu.be/dQw4w9WgXcQ")
+        self.assertFalse(is_error)
         self.captions.assert_called_once_with(URL, raise_rate_limit=True)
+        self.audio.assert_called_once_with(URL)
+        for wanted in (META["title"], URL, "from: the audio", "spoken words"):
+            self.assertIn(wanted, text)
+        self.assertNotIn("[m:ss]", text)
+        self.transcribe.assert_not_called()  # it may pick the paid API
+        self.call(url=URL)
+        self.audio.assert_called_once()
+
+    def test_a_long_transcription_says_so_and_the_next_call_gets_it(self):
+        self.refuse_captions()
+        done = threading.Event()
+        self.addCleanup(done.set)
+
+        def slow(_url):
+            done.wait(10)
+            return "spoken words"
+
+        self.audio.side_effect = slow
+        with mock.patch.object(mcp_server, "AUDIO_WAIT_S", 0.05):
+            for _ in range(2):
+                text, is_error = self.call(url=URL)
+                self.assertFalse(is_error)
+                self.assertIn("same url again", text)
+                self.assertNotIn("spoken words", text)
+        done.set()
+        self.assertIn("spoken words", self.call(url=URL)[0])
+        self.audio.assert_called_once()
+        self.captions.assert_called_once()  # a waiting call leaves YouTube alone
+
+    def test_a_failed_transcription_is_said_and_not_remembered(self):
+        self.refuse_captions()
+        self.audio.side_effect = pipeline.PipelineError("parakeet failed (255): no route")
+        text, is_error = self.call(url=URL)
         self.assertTrue(is_error)
         self.assertIn("too many requests", text)
-        self.assertNotIn("no English subtitles", text)
-        self.captions.side_effect = None
+        self.assertIn("no route", text)
+        self.audio.side_effect = None
+        self.assertIn("spoken words", self.call(url=URL)[0])
+
+    def test_a_failure_nobody_heard_of_is_tried_again(self):
+        self.refuse_captions()
+        go, failed = threading.Event(), threading.Event()
+        self.addCleanup(go.set)
+
+        def fail(_url):
+            go.wait(10)
+            failed.set()
+            raise pipeline.PipelineError("no route")
+
+        self.audio.side_effect = fail
+        with mock.patch.object(mcp_server, "AUDIO_WAIT_S", 0.05):
+            self.assertIn("same url again", self.call(url=URL)[0])
+        go.set()
+        self.assertTrue(failed.wait(10))
+        mcp_server._transcriber.submit(int).result(10)  # the one worker is past it
+        self.captions.side_effect = None  # YouTube gives them again
+        with self.assertLogs(mcp_server.log, "WARNING") as logged:
+            self.assertIn("hello world", self.call(url=URL)[0])
+        self.assertIn("no route", logged.output[0])
+
+    def test_the_time_youtube_took_counts_for_the_wait(self):
+        self.refuse_captions()
+        waits = []
+        real = mcp_server.concurrent.futures.wait
+        self.patch(mcp_server.concurrent.futures, "wait", side_effect=lambda jobs, timeout: (
+            waits.append(timeout), real(jobs, timeout=5))[1])
+        self.patch(mcp_server.time, "monotonic", side_effect=[1000, 1050])
         self.assertFalse(self.call(url=URL)[1])
+        self.assertEqual(waits, [mcp_server.AUDIO_WAIT_S - 50])
 
     def test_a_rate_limit_on_the_video_page_is_said_too(self):
         self.meta.side_effect = pipeline.PipelineError("yt-dlp failed (1): HTTP Error 429")
