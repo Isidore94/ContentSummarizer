@@ -265,8 +265,13 @@ def find_saved_videos(query=None) -> str:
     return "\n".join(lines)
 
 
+def one_line(text: str) -> str:
+    """No line breaks or invisible characters: a title must not look like another result."""
+    return " ".join("".join(ch if ch.isprintable() else " " for ch in text).split())[:200]
+
+
 def youtube_search(query=None, sort=None) -> str:
-    query = str(query or "").strip()
+    query = str(query or "").strip()[:300]
     if not query:
         raise pipeline.PipelineError("query is empty; say what to search for")
     videos = pipeline.search_videos(query, SEARCH_COUNT)
@@ -281,8 +286,8 @@ def youtube_search(query=None, sort=None) -> str:
     for number, video in enumerate(videos[:SEARCH_SHOWN], 1):
         views, seconds = video["views"], video["duration"]
         lines += [
-            f"\n{number}. {video['title'][:200]}",
-            f"Channel: {(video['channel'] or 'unknown')[:200]}",
+            f"\n{number}. {one_line(video['title'])}",
+            f"Channel: {one_line(video['channel'] or 'unknown')}",
             f"Link: https://www.youtube.com/watch?v={video['id']}",
             f"Views: {'unknown' if views is None else format(views, ',')}",
             f"Length: {pipeline.format_duration(seconds) if seconds else 'unknown'}"]
