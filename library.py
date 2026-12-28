@@ -70,19 +70,30 @@ def load(video_id: str) -> tuple[str, str] | None:
 
 
 def save(meta: dict, video_id: str, header: str, text: str) -> None:
-    """Keep a transcript, unless this video has one already."""
+    """Keep a transcript, unless this video has a readable one already."""
     with _lock:
-        if any(found == video_id for found, _ in _files()):
+        if load(video_id):
             return
         day = meta.get("upload_date")
         day = f"{day[:4]}-{day[4:6]}-{day[6:]}" if day else "undated"
         folder = root() / safe_name(meta.get("channel"), 60, "Unknown channel")
         folder.mkdir(parents=True, exist_ok=True)
         path = folder / f"{day} {safe_name(meta['title'], 80, 'Untitled')} [{video_id}].txt"
+        path = next((old for found, old in _files() if found == video_id), path)  # a damaged one
         tmp = path.with_suffix(".tmp")
         tmp.write_bytes(f"{header}\n\n{text.strip()}\n".encode("utf-8", "replace"))
         os.replace(tmp, path)
     _new.set()
+
+
+def _search_words(query: str) -> list[str]:
+    words = []
+    for word in re.findall(r"\w+", query.casefold()):
+        if word in _FILLER or (len(word) == 1 and word.isascii() and word.isalpha()):
+            continue  # the "s" of "what's" would match everything
+        # Matched as the start of a word, so "rate" finds "rates" too.
+        words.append(word[:-1] if len(word) > 4 and re.search("[^s]s$", word) else word)
+    return list(dict.fromkeys(words))
 
 
 def _snippet(text: str, pattern: re.Pattern) -> str:
@@ -93,9 +104,12 @@ def _snippet(text: str, pattern: re.Pattern) -> str:
 
 
 def find(query: str) -> tuple[int, list[dict]]:
-    """(how many videos are saved, the best matches); no words to look for: the newest."""
+    """(how many videos are saved, the best matches); no words to look for: the newest.
+
+    Each match says how many of the ``words`` it has; 0 words means the newest list.
+    """
     # ponytail: reads every file per search; an sqlite FTS index when that takes seconds
-    words = [w for w in dict.fromkeys(re.findall(r"\w+", query.casefold())) if w not in _FILLER]
+    words = _search_words(query)
     patterns = {w: re.compile(rf"\b{re.escape(w)}", re.I) for w in words}
     files, hits = _files(), []
     for _, path in files:

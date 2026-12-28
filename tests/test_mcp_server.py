@@ -239,6 +239,20 @@ class McpServerTests(unittest.TestCase):
         self.assertIn("No saved video matches (1 saved)",
                       self.call("find_saved_videos", query="zebra")[0])
 
+    def test_a_list_of_the_newest_is_not_called_a_match(self):
+        self.call(url=URL)
+        for query in (None, "the who", "C++"):
+            self.assertIn("not matched", self.call("find_saved_videos", query=query)[0])
+        self.assertIn("best match", self.call("find_saved_videos", query="hello")[0])
+
+    def test_the_server_starts_the_copying_to_the_das(self):
+        copying = threading.Event()
+        self.patch(library, "sync_forever", side_effect=copying.set)
+        self.patch(mcp_server, "Server")
+        self.patch(mcp_server.logging, "basicConfig")
+        mcp_server.main()
+        self.assertTrue(copying.wait(5))
+
     def test_a_rate_limit_on_the_video_page_is_said_too(self):
         self.meta.side_effect = pipeline.PipelineError("yt-dlp failed (1): HTTP Error 429")
         self.assertIn("too many requests", self.call(url=URL)[0])

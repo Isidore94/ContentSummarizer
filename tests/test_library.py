@@ -65,6 +65,14 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(library.load("AAAAAAAAAAA")[1], "third")
         self.assertIsNone(library.load("bbbbbbbbbbb"))
 
+    def test_a_damaged_file_is_replaced(self):
+        self.add("aaaaaaaaaaa", "first")
+        path = next(library.root().glob("*/*"))
+        path.write_bytes(bytes(50))
+        self.add("aaaaaaaaaaa", "second", title="Renamed", channel="Other")
+        self.assertEqual(library.load("aaaaaaaaaaa")[1], "second")
+        self.assertEqual(list(library.root().glob("*/*.txt")), [path])
+
     def test_the_best_match_comes_first(self):
         self.add("aaaaaaaaaaa", "the federal reserve and rates", title="Cooking")
         self.add("bbbbbbbbbbb", "rates went up", title="Federal rates")
@@ -72,6 +80,9 @@ class LibraryTests(unittest.TestCase):
         self.assertEqual(self.titles("the video about federal rates"),
                          ["Federal rates", "Cooking"])
         self.assertEqual(self.titles("art"), ["Art of bread"])  # not "restarted"
+        self.assertEqual(self.titles("restart"), ["Art of bread"])
+        self.assertEqual(self.titles("breads"), ["Art of bread"])
+        self.assertEqual(self.titles("what's that video about elephants"), [])
         self.assertEqual(self.titles("(["), self.titles(""))
         self.assertEqual(len(self.titles("")), 3)
 
@@ -122,6 +133,17 @@ class LibraryTests(unittest.TestCase):
         there = self.das / mine.relative_to(library.root())
         self.assertEqual(there.read_bytes(), mine.read_bytes())
         self.assertEqual(len(list(self.das.rglob("*"))), 2)  # the folder and the file
+
+        # A copy that was damaged on the way is not taken for the file.
+        self.add("bbbbbbbbbbb", title="Damaged")
+        self.run_ssh.side_effect = lambda args, input, **k: local(
+            args, input=input.rsplit(b"\n", 2)[0] + b"\neA==\n", **k)
+        with self.assertLogs(library.log, "WARNING"):
+            library.sync()
+        self.assertEqual(list(self.das.rglob("*Damaged*.txt")), [])
+        self.run_ssh.side_effect = local
+        library.sync()
+        self.assertEqual(len(list(self.das.rglob("*Damaged*"))), 1)
 
         # Moved by hand and changed: found by its id, left as it is.
         moved = self.das / "Renamed [aaaaaaaaaaa].txt"
